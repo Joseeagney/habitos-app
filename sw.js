@@ -1,5 +1,5 @@
 // Hábitos App: funciona sin internet. Cambiá VERSION cuando actualices la app.
-const VERSION = 'habitos-app-v65';
+const VERSION = 'habitos-app-v66';
 const AV_CACHE = 'habitos-avisos'; // horarios de los avisos (agua y hora de dormir): no se borra al actualizar
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {
@@ -50,10 +50,12 @@ async function tkChain() {
   }
   if (add.length) { const c = await avGet(); if (c.tk) { c.tk.pubs = [...new Set((c.tk.pubs || []).concat(pubs, add))]; await avPut(c); } }
 }
+/* número en el ícono, al día aunque la app esté cerrada */
+async function badge() { try { if (!self.navigator.setAppBadge) return; const c = await avGet(), n = (c.nums || {})[avDay(Math.floor(Date.now() / 1000))]; if (n === undefined) return; await (n ? self.navigator.setAppBadge(n) : self.navigator.clearAppBadge()); } catch (_) {} }
 const NOTI = { icon: 'icon-192.png', badge: 'icon-192.png' };
 self.addEventListener('push', e => {
   e.waitUntil((async () => {
-    let p = {}; try { p = e.data ? e.data.json() : {}; } catch (_) {}
+    badge(); let p = {}; try { p = e.data ? e.data.json() : {}; } catch (_) {}
     if (p.event === 'subscription_expiring')
       return self.registration.showNotification('Avisos', { ...NOTI, body: 'Abrí la app para que los avisos sigan llegando.', tag: 'agua-exp', data: { kind: 'info' } });
     const m = p.message || {}, tags = m.tags || [];
@@ -67,10 +69,11 @@ self.addEventListener('push', e => {
     // hora de dormir: se muestra y se programa el de mañana (si este era el pendiente)
     if (tags.includes('noche')) {
       const cfg = await avGet(), now = Math.floor(Date.now() / 1000), b = cfg.bed || {};
-      const shown = self.registration.showNotification('Cierre del día', { ...NOTI, body: m.message || 'Celular afuera y a preparar la cama.', tag: 'noche', data: { kind: 'info' } });
+      const hr = Number(new Date((now + AR) * 1000).toISOString().slice(11, 13)), tg = avDay(hr < 5 ? now : now + 86400), ya = b.done === tg;
+      const shown = self.registration.showNotification(ya ? 'Día cerrado' : 'Cerrá el día', { ...NOTI, body: ya ? 'Ya dejaste todo decidido. A descansar.' : '¿Qué tenés mañana? Un minuto y queda armado.', tag: 'noche', silent: ya, data: { kind: ya ? 'info' : 'noche' } });
       if (b.on && b.hm && cfg.topic && (!b.nextAt || b.nextAt <= now + 60)) {
         const n = avNext([b.hm], now, '');
-        if (n) { try { const r = await fetch('https://ntfy.sh/' + cfg.topic + '?title=' + encodeURIComponent('Cierre del día'), { method: 'POST', headers: { 'X-At': String(n.at), 'X-Tags': 'noche' }, body: 'Celular afuera y a preparar la cama.' }); if (r.ok) { const cur = await avGet(); cur.bed = Object.assign({}, cur.bed || {}); cur.bed.nextAt = Math.max(cur.bed.nextAt || 0, n.at); await avPut(cur); } } catch (_) {} }
+        if (n) { try { const r = await fetch('https://ntfy.sh/' + cfg.topic + '?title=' + encodeURIComponent('Cerrá el día'), { method: 'POST', headers: { 'X-At': String(n.at), 'X-Tags': 'noche' }, body: '¿Qué tenés mañana? Un minuto y queda armado.' }); if (r.ok) { const cur = await avGet(); cur.bed = Object.assign({}, cur.bed || {}); cur.bed.nextAt = Math.max(cur.bed.nextAt || 0, n.at); await avPut(cur); } } catch (_) {} }
       }
       return shown;
     }
@@ -91,7 +94,7 @@ self.addEventListener('notificationclick', e => {
   e.notification.close();
   const kind = (e.notification.data || {}).kind || 'info';
   e.waitUntil((async () => {
-    if (kind === 'agua') { const c = await caches.open(AV_CACHE); await c.put('./agua-click', new Response(JSON.stringify({ ts: Date.now(), kind }))); }
+    if (kind === 'agua' || kind === 'noche') { const c = await caches.open(AV_CACHE); await c.put('./agua-click', new Response(JSON.stringify({ ts: Date.now(), kind }))); }
     const L = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     if (L.length) { try { await L[0].focus(); } catch (_) {} L[0].postMessage({ t: 'agua-click' }); return; }
     return self.clients.openWindow('./');
