@@ -1,5 +1,5 @@
 // Hábitos App: funciona sin internet. Cambiá VERSION cuando actualices la app.
-const VERSION = 'habitos-app-v64';
+const VERSION = 'habitos-app-v65';
 const AV_CACHE = 'habitos-avisos'; // horarios de los avisos (agua y hora de dormir): no se borra al actualizar
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {
@@ -40,6 +40,16 @@ const avTs = (day, hm) => { const [y, m, d] = day.split('-').map(Number), [h, mi
 function avNext(times, now, metDay) { const T = [...times].sort(); for (let k = 0; k < 3; k++) { const day = avDay(now + k * 86400); if (k === 0 && metDay === day) continue; for (const t of T) { const ts = avTs(day, t); if (ts > now + 60) return { at: ts, hm: t, day }; } } return null; }
 async function avGet() { try { const c = await caches.open(AV_CACHE), r = await c.match('./avisos-cfg'); return r ? await r.json() : {}; } catch (e) { return {}; } }
 async function avPut(o) { const c = await caches.open(AV_CACHE); await c.put('./avisos-cfg', new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } })); }
+/* tareas con hora: el texto se lee de la lista guardada en este celular; por internet solo llega "es la hora".
+   Cada aviso también programa los que faltan dentro de las próximas 60 h (ntfy no acepta más de 3 días). */
+async function tkChain() {
+  const cfg = await avGet(), tk = cfg.tk, now = Math.floor(Date.now() / 1000); if (!tk || !tk.on || !cfg.topic) return;
+  const pubs = (tk.pubs || []).filter(a => a > now - 60), add = [];
+  for (const at of [...new Set((tk.list || []).map(x => x.at))].filter(a => a > now + 15 && a < now + 60 * 3600 && !pubs.includes(a)).slice(0, 10)) {
+    try { const r = await fetch('https://ntfy.sh/' + cfg.topic + '?title=Recordatorio', { method: 'POST', headers: { 'X-At': String(at), 'X-Tags': 'tarea' }, body: 'Abrí la app para verlo.' }); if (r.ok) add.push(at); else break; } catch (_) { break; }
+  }
+  if (add.length) { const c = await avGet(); if (c.tk) { c.tk.pubs = [...new Set((c.tk.pubs || []).concat(pubs, add))]; await avPut(c); } }
+}
 const NOTI = { icon: 'icon-192.png', badge: 'icon-192.png' };
 self.addEventListener('push', e => {
   e.waitUntil((async () => {
@@ -47,6 +57,13 @@ self.addEventListener('push', e => {
     if (p.event === 'subscription_expiring')
       return self.registration.showNotification('Avisos', { ...NOTI, body: 'Abrí la app para que los avisos sigan llegando.', tag: 'agua-exp', data: { kind: 'info' } });
     const m = p.message || {}, tags = m.tags || [];
+    if (tags.includes('tarea')) {
+      const cfg = await avGet(), now = Math.floor(Date.now() / 1000), L = ((cfg.tk || {}).on ? cfg.tk.list || [] : []).filter(x => Math.abs(x.at - now) <= 600 && x.at <= now + 90);
+      // iOS obliga a mostrar algo: si ya la hiciste o la moviste, un aviso mudo que se cierra solo
+      if (!L.length) { await self.registration.showNotification('Al día', { ...NOTI, body: 'Esta tarea ya estaba hecha o cambió de hora.', tag: 'tarea-ok', silent: true, data: { kind: 'info' } }); try { (await self.registration.getNotifications({ tag: 'tarea-ok' })).forEach(n => n.close()); } catch (_) {} }
+      else await Promise.all(L.slice(0, 3).map(x => self.registration.showNotification(x.t, { ...NOTI, body: 'Es la hora · ' + new Date((x.at + AR) * 1000).toISOString().slice(11, 16), tag: 'tarea-' + x.i, data: { kind: 'tarea' } })));
+      return tkChain();
+    }
     // hora de dormir: se muestra y se programa el de mañana (si este era el pendiente)
     if (tags.includes('noche')) {
       const cfg = await avGet(), now = Math.floor(Date.now() / 1000), b = cfg.bed || {};
